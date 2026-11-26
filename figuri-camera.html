@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mută figurile cu mâna</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101418; color: #fff; font-family: system-ui, sans-serif; overflow: hidden; touch-action: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #start { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: #101418; text-align: center; padding: 24px; z-index: 5; }
+  #start h1 { margin: 0; font-size: 28px; }
+  #start p { margin: 0; max-width: 360px; opacity: .8; line-height: 1.5; }
+  button { font: inherit; border: 0; border-radius: 999px; padding: 12px 22px; background: #ffd23f; color: #101418; font-weight: 700; cursor: pointer; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 3; }
+  #bar button { background: rgba(16,20,24,.75); color: #fff; padding: 10px 16px; font-weight: 600; backdrop-filter: blur(6px); }
+  #status { position: fixed; top: calc(10px + env(safe-area-inset-top, 0px)); left: 0; right: 0; text-align: center; font-size: 14px; z-index: 3; pointer-events: none; text-shadow: 0 1px 4px #000; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="status"></div>
+<div id="bar" hidden>
+  <button id="add">+ Figură</button>
+  <button id="grav">Gravitație: oprită</button>
+  <button id="reset">Resetează</button>
+</div>
+<div id="start">
+  <h1>Mută figurile cu mâna</h1>
+  <p>Ține mâna în fața camerei. Apropie degetul mare de arătător (ciupit) ca să prinzi o figură, apoi mișc-o. Desparte degetele ca să o lași.</p>
+  <button id="go">Pornește camera</button>
+  <p id="err" style="color:#ff8a80"></p>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const video = document.createElement('video');
+video.playsInline = true; video.muted = true;
+const statusEl = document.getElementById('status');
+let W = 0, H = 0, dpr = 1, cover = { dw: 1, dh: 1, ox: 0, oy: 0 };
+let gravity = false, camOn = false;
+
+const COLORS = ['#ff4d6d', '#ffd23f', '#3ddc97', '#4cc9f0', '#b388ff', '#ff9f1c'];
+const TYPES = ['circle', 'square', 'triangle', 'star'];
+let shapes = [];
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  updateCover();
+}
+function updateCover() {
+  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+  const s = Math.max(W / vw, H / vh);
+  cover = { dw: vw * s, dh: vh * s, ox: (W - vw * s) / 2, oy: (H - vh * s) / 2 };
+}
+addEventListener('resize', resize);
+
+function addShape(i) {
+  const r = 28 + Math.random() * 22;
+  shapes.push({
+    x: r + Math.random() * (W - 2 * r), y: r + Math.random() * (H * 0.6),
+    vx: (Math.random() - .5) * 3, vy: (Math.random() - .5) * 3, r,
+    type: TYPES[(i ?? shapes.length) % TYPES.length],
+    color: COLORS[Math.floor(Math.random() * COLORS.length)],
+    rot: Math.random() * 6.28, held: false
+  });
+}
+function resetShapes() { shapes = []; for (let i = 0; i < 8; i++) addShape(i); }
+
+/* ---------- desen ---------- */
+function drawShape(s) {
+  ctx.save();
+  ctx.translate(s.x, s.y); ctx.rotate(s.rot);
+  ctx.fillStyle = s.color;
+  ctx.strokeStyle = s.held ? '#fff' : 'rgba(0,0,0,.35)';
+  ctx.lineWidth = s.held ? 4 : 2;
+  ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = s.held ? 22 : 8;
+  ctx.beginPath();
+  const r = s.r;
+  if (s.type === 'circle') ctx.arc(0, 0, r, 0, 6.283);
+  else if (s.type === 'square') ctx.rect(-r * .85, -r * .85, r * 1.7, r * 1.7);
+  else if (s.type === 'triangle') { for (let i = 0; i < 3; i++) { const a = i * 2.094 - 1.571; ctx.lineTo(Math.cos(a) * r * 1.1, Math.sin(a) * r * 1.1); } ctx.closePath(); }
+  else { for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5 - Math.PI / 2, rr = i % 2 ? r * .45 : r * 1.1; ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); } ctx.closePath(); }
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+/* ---------- fizică ---------- */
+function physics() {
+  for (const s of shapes) {
+    if (s.held) continue;
+    if (gravity) s.vy += 0.35;
+    s.x += s.vx; s.y += s.vy;
+    s.vx *= 0.995; s.vy *= 0.995;
+    s.rot += s.vx * 0.01;
+    if (s.x < s.r) { s.x = s.r; s.vx = Math.abs(s.vx) * .8; }
+    if (s.x > W - s.r) { s.x = W - s.r; s.vx = -Math.abs(s.vx) * .8; }
+    if (s.y < s.r) { s.y = s.r; s.vy = Math.abs(s.vy) * .8; }
+    if (s.y > H - s.r) { s.y = H - s.r; s.vy = -Math.abs(s.vy) * .8; }
+  }
+  for (let i = 0; i < shapes.length; i++) for (let j = i + 1; j < shapes.length; j++) {
+    const a = shapes[i], b = shapes[j];
+    if (a.held && b.held) continue;
+    let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), min = a.r + b.r;
+    if (d === 0 || d >= min) continue;
+    const nx = dx / d, ny = dy / d, push = min - d;
+    const wa = a.held ? 0 : 1, wb = b.held ? 0 : 1, tw = wa + wb;
+    a.x -= nx * push * wa / tw; a.y -= ny * push * wa / tw;
+    b.x += nx * push * wb / tw; b.y += ny * push * wb / tw;
+    const rv = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+    if (rv < 0) {
+      const imp = -rv * 1.8 / tw;
+      if (!a.held) { a.vx -= imp * nx; a.vy -= imp * ny; }
+      if (!b.held) { b.vx += imp * nx; b.vy += imp * ny; }
+    }
+  }
+}
+
+/* ---------- mâini ---------- */
+const hands = [];   // { x, y, pinch, grabbed, lm }
+function toScreen(p) { return { x: W - (cover.ox + p.x * cover.dw), y: cover.oy + p.y * cover.dh }; }
+
+function onResults(res) {
+  const list = res.multiHandLandmarks || [];
+  while (hands.length > list.length) release(hands.pop());
+  list.forEach((lm, i) => {
+    const h = hands[i] || (hands[i] = { pinch: false, grabbed: null, x: 0, y: 0 });
+    const t = toScreen(lm[4]), f = toScreen(lm[8]), w = toScreen(lm[0]), m = toScreen(lm[9]);
+    const size = Math.hypot(w.x - m.x, w.y - m.y) || 1;
+    const d = Math.hypot(t.x - f.x, t.y - f.y);
+    h.x = (t.x + f.x) / 2; h.y = (t.y + f.y) / 2;
+    h.tip = [t, f];
+    if (!h.pinch && d < size * 0.35) { h.pinch = true; grab(h); }
+    else if (h.pinch && d > size * 0.6) { h.pinch = false; release(h); }
+  });
+  statusEl.textContent = list.length ? '' : 'Arată mâna în fața camerei';
+}
+function grab(h) {
+  let best = null, bd = 1e9;
+  for (const s of shapes) {
+    if (s.held) continue;
+    const d = Math.hypot(s.x - h.x, s.y - h.y);
+    if (d < s.r + 30 && d < bd) { best = s; bd = d; }
+  }
+  if (best) { best.held = true; best.vx = best.vy = 0; h.grabbed = best; h.px = h.x; h.py = h.y; }
+}
+function release(h) {
+  if (h.grabbed) { h.grabbed.held = false; h.grabbed.vx = h.vx || 0; h.grabbed.vy = h.vy || 0; h.grabbed = null; }
+}
+function followHands() {
+  for (const h of hands) {
+    if (h.grabbed) {
+      const s = h.grabbed, nx = s.x + (h.x - s.x) * 0.5, ny = s.y + (h.y - s.y) * 0.5;
+      h.vx = (nx - s.x) * 0.9; h.vy = (ny - s.y) * 0.9;
+      s.x = nx; s.y = ny; s.rot += h.vx * 0.01;
+    }
+  }
+}
+
+/* ---------- mouse / touch (rezervă) ---------- */
+const ptr = { pinch: false, grabbed: null, x: 0, y: 0 };
+cv.addEventListener('pointerdown', e => { ptr.x = e.clientX; ptr.y = e.clientY; ptr.pinch = true; grab(ptr); });
+cv.addEventListener('pointermove', e => { ptr.x = e.clientX; ptr.y = e.clientY; });
+addEventListener('pointerup', () => { ptr.pinch = false; release(ptr); });
+function mouseFollow() {
+  if (ptr.grabbed) { const s = ptr.grabbed, nx = s.x + (ptr.x - s.x) * 0.5, ny = s.y + (ptr.y - s.y) * 0.5; ptr.vx = (nx - s.x); ptr.vy = (ny - s.y); s.x = nx; s.y = ny; }
+}
+
+/* ---------- bucla de desen ---------- */
+function frame() {
+  ctx.clearRect(0, 0, W, H);
+  if (camOn && video.videoWidth) {
+    updateCover();
+    ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1);
+    ctx.drawImage(video, cover.ox, cover.oy, cover.dw, cover.dh);
+    ctx.restore();
+    ctx.fillStyle = 'rgba(0,0,0,.18)'; ctx.fillRect(0, 0, W, H);
+  } else { ctx.fillStyle = '#101418'; ctx.fillRect(0, 0, W, H); }
+  followHands(); mouseFollow(); physics();
+  shapes.forEach(drawShape);
+  for (const h of hands) {
+    if (!h.tip) continue;
+    ctx.fillStyle = h.pinch ? '#ffd23f' : '#fff';
+    h.tip.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, h.pinch ? 10 : 7, 0, 6.283); ctx.fill(); });
+    ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(h.tip[0].x, h.tip[0].y); ctx.lineTo(h.tip[1].x, h.tip[1].y); ctx.stroke();
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ---------- pornire ---------- */
+async function start() {
+  const err = document.getElementById('err');
+  err.textContent = '';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    camOn = true;
+    document.getElementById('start').hidden = true;
+    document.getElementById('bar').hidden = false;
+    statusEl.textContent = 'Se încarcă detectorul de mâini…';
+    const hd = new Hands({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f });
+    hd.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+    hd.onResults(onResults);
+    const loop = async () => {
+      if (video.readyState >= 2) { try { await hd.send({ image: video }); } catch (e) {} }
+      requestAnimationFrame(loop);
+    };
+    loop();
+  } catch (e) {
+    err.textContent = 'Nu pot porni camera. Deschide pagina prin https sau localhost și permite accesul la cameră. (' + e.name + ')';
+  }
+}
+
+document.getElementById('go').onclick = start;
+document.getElementById('add').onclick = () => addShape();
+document.getElementById('reset').onclick = resetShapes;
+document.getElementById('grav').onclick = e => { gravity = !gravity; e.target.textContent = 'Gravitație: ' + (gravity ? 'pornită' : 'oprită'); };
+
+resize(); resetShapes(); frame();
+</script>
+</body>
+</html>
